@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Taranom &amp; Arya's Cinema</title>
+<meta name="theme-color" content="#0b0b0d">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<style>
+:root{
+  --bg:#0b0b0d;--surface:#151518;--surface2:#1e1e23;--line:rgba(255,255,255,.08);
+  --text:#f5f5f7;--dim:#8e8e96;--blue:#0a84ff;--green:#30d158;
+  --spring:cubic-bezier(.22,1.1,.36,1);--smooth:cubic-bezier(.32,.72,0,1);
+  /* Inter has no Arabic-script glyphs, so Persian text falls through to Vazirmatn automatically */
+  --font:Inter,Vazirmatn,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --emoji:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;overflow:hidden}
+body{background:var(--bg);color:var(--text);font:400 15px/1.5 var(--font);-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit}
+button{border:0;background:none;cursor:pointer;padding:0}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px;border-radius:10px}
+h1,h2{margin:0}
+input{background:var(--surface2);border:1px solid var(--line);border-radius:12px;padding:12px 14px;min-width:0}
+input::placeholder{color:var(--dim)}
+.press{transition:transform .35s var(--spring),background .2s,opacity .2s}
+.press:active{transform:scale(.95);transition-duration:.08s}
+.btn{background:var(--blue);color:#fff;font-weight:600;border-radius:12px;padding:12px 20px}
+.btn:hover{background:#2d94ff}
+.btn.ghost{background:var(--surface2);color:var(--text);border:1px solid var(--line)}
+.btn.ghost:hover{background:#27272d}
+
+/* lobby */
+#lobby{position:fixed;inset:0;display:grid;place-items:center;padding:24px;transition:opacity .5s var(--smooth),transform .5s var(--smooth)}
+#lobby.gone{opacity:0;transform:scale(1.03);pointer-events:none}
+.card{width:min(400px,100%);display:grid;gap:14px;text-align:center}
+.card h1{font-size:clamp(2rem,6vw,2.75rem);font-weight:700;letter-spacing:-.035em;line-height:1.1;margin-bottom:2px}
+.card p{margin:0 0 10px;color:var(--dim)}
+.joinrow{display:flex;gap:8px}
+.joinrow input{flex:1;text-align:center;letter-spacing:.25em;text-transform:uppercase;font-weight:600}
+#lobbyMsg{min-height:1.4em;font-size:.85rem;color:#ff8a80;margin:0}
+.divider{display:flex;align-items:center;gap:12px;color:var(--dim);font-size:.8rem}
+.divider:before,.divider:after{content:"";flex:1;height:1px;background:var(--line)}
+
+/* app */
+#app{position:fixed;inset:0;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px;padding:16px;
+  padding-top:max(16px,env(safe-area-inset-top));padding-bottom:max(16px,env(safe-area-inset-bottom));
+  opacity:0;pointer-events:none;transition:opacity .5s var(--smooth) .1s}
+#app.on{opacity:1;pointer-events:auto}
+#stage{display:flex;flex-direction:column;gap:12px;min-width:0;min-height:0}
+header{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.brand{font-weight:700;font-size:1.05rem;letter-spacing:-.02em;margin-right:auto;white-space:nowrap}
+.urlbar{display:flex;gap:6px;flex:1 1 340px;max-width:520px;padding:4px;border-radius:14px;background:var(--surface);border:1px solid var(--line)}
+.urlbar input{flex:1;background:transparent;border:0;padding:8px 10px}
+.urlbar .btn{padding:8px 16px;border-radius:10px}
+.chip{display:flex;align-items:center;gap:8px;padding:9px 14px;border-radius:12px;background:var(--surface);border:1px solid var(--line);font-size:.85rem;color:var(--dim);font-weight:500}
+.dot{width:8px;height:8px;border-radius:50%;background:#59595f;transition:background .3s}
+.live .dot{background:var(--green)}.live{color:var(--text)}
+button.chip:hover{background:var(--surface2);color:var(--text)}
+
+#vwrap{position:relative;flex:1;min-height:0;border-radius:18px;overflow:hidden;background:#000;border:1px solid var(--line);isolation:isolate}
+video{width:100%;height:100%;object-fit:contain;display:block}
+#empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:var(--dim);padding:30px;pointer-events:none}
+#empty b{display:block;font-size:1.15rem;font-weight:600;letter-spacing:-.01em;color:var(--text);margin-bottom:4px}
+
+/* subtitles (own renderer so Inter/Vazirmatn always apply) */
+#subs{position:absolute;left:5%;right:5%;bottom:88px;z-index:2;text-align:center;pointer-events:none;transition:bottom .5s var(--smooth);
+  font:600 clamp(17px,2.3vw,30px)/1.65 var(--font)}
+#vwrap.idle #subs{bottom:28px}
+#subs div{display:block}
+#subs span{background:rgba(0,0,0,.68);padding:2px 12px;border-radius:8px;-webkit-box-decoration-break:clone;box-decoration-break:clone;white-space:pre-wrap}
+#subs:lang(fa){font-weight:500}
+
+#floats{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:3}
+.float{position:absolute;bottom:-64px;width:42px;height:42px;object-fit:contain;pointer-events:none;
+  animation:rise var(--dur,3.4s) linear forwards;will-change:transform,opacity;
+  backface-visibility:hidden;transform:translate3d(0,0,0)}
+@keyframes rise{
+  0%{transform:translate3d(0,0,0) scale(.72);opacity:0}
+  12%{opacity:1}
+  88%{opacity:.95}
+  100%{transform:translate3d(var(--dx),-115vh,0) scale(1.12);opacity:0}
+}
+
+/* controls: translucent material over video */
+#controls{position:absolute;left:14px;right:14px;bottom:14px;z-index:4;display:flex;align-items:center;gap:10px;padding:8px 14px 8px 8px;border-radius:16px;
+  background:rgba(28,28,32,.62);border:1px solid rgba(255,255,255,.1);backdrop-filter:blur(24px) saturate(160%);-webkit-backdrop-filter:blur(24px) saturate(160%);
+  transition:opacity .45s var(--smooth),transform .45s var(--smooth)}
+#vwrap.idle #controls{opacity:0;transform:translateY(12px);pointer-events:none}
+#vwrap.idle{cursor:none}
+.ic{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;flex:none;font-size:.72rem;font-weight:600}
+.ic:hover{background:rgba(255,255,255,.12)}
+.ic svg{width:20px;height:20px;fill:currentColor}
+.ic.main{background:#fff;color:#111;border-radius:12px;width:40px;height:40px}.ic.main:hover{background:#e8e8ec}
+.time{font-variant-numeric:tabular-nums;font-size:.78rem;color:rgba(255,255,255,.7);min-width:38px;text-align:center}
+#track{flex:1;height:28px;display:flex;align-items:center;cursor:pointer;touch-action:none}
+#rail{position:relative;width:100%;height:4px;border-radius:4px;background:rgba(255,255,255,.22);transition:height .2s var(--spring)}
+#track:hover #rail,#track.drag #rail{height:8px}
+#fill{position:absolute;inset:0 auto 0 0;border-radius:4px;background:#fff;width:0}
+#knob{position:absolute;top:50%;left:0;width:14px;height:14px;border-radius:50%;background:#fff;margin:-7px 0 0 -7px;box-shadow:0 1px 6px rgba(0,0,0,.5);transition:transform .25s var(--spring)}
+#track.drag #knob{transform:scale(1.3)}
+
+/* reactions */
+#dock{align-self:center;display:flex;align-items:center;gap:2px;padding:5px 8px;border-radius:16px;background:var(--surface);border:1px solid var(--line)}
+#dock button{width:48px;height:48px;border-radius:12px;display:grid;place-items:center;transition:transform .22s var(--smooth),background .2s;touch-action:none;user-select:none}
+#dock button img{display:block;width:32px;height:32px;object-fit:contain;pointer-events:none}
+#dock button:hover{background:var(--surface2);transform:translateY(-2px) scale(1.06)}
+#dock button:active{transform:scale(.92);transition-duration:.08s}
+#dock .hint{font-size:.75rem;color:var(--dim);padding:0 10px 0 8px;white-space:nowrap}
+
+/* chat */
+#side{display:flex;flex-direction:column;border-radius:18px;overflow:hidden;min-height:0;background:var(--surface);border:1px solid var(--line)}
+#side h2{padding:16px 18px;font-size:.95rem;font-weight:600;letter-spacing:-.01em;border-bottom:1px solid var(--line)}
+#log{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:6px;scrollbar-width:thin;scrollbar-color:#333 transparent}
+.m{max-width:80%;padding:8px 13px;border-radius:18px 18px 18px 5px;background:var(--surface2);word-break:break-word;animation:pop .4s var(--spring)}
+.m.me{align-self:flex-end;border-radius:18px 18px 5px 18px;background:var(--blue);color:#fff}
+@keyframes pop{from{opacity:0;transform:translateY(8px) scale(.95)}}
+.sys{align-self:center;color:var(--dim);font-size:.75rem;padding:6px 0;text-align:center}
+#chatform{display:flex;gap:8px;padding:12px;border-top:1px solid var(--line)}
+#chatform input{flex:1;border-radius:999px;padding:10px 16px}
+#chatform .btn{width:42px;height:42px;padding:0;border-radius:50%;flex:none;font-size:1.1rem}
+
+@media(max-width:860px){
+  #app{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) 220px;gap:10px;padding:10px}
+  #dock .hint{display:none}
+  #controls{left:8px;right:8px;bottom:8px;gap:4px;padding:6px 10px 6px 6px}
+  #subs{bottom:78px}
+}
+@media(prefers-reduced-motion:reduce){
+  #lobby,#app,#controls,.press,.m{transition-duration:.01s;animation:none}
+  .float{animation:fade 1.6s ease-out forwards}@keyframes fade{0%{opacity:0}20%{opacity:1}100%{opacity:0}}
+}
+@media(prefers-reduced-transparency:reduce){#controls{backdrop-filter:none;-webkit-backdrop-filter:none;background:#222226}}
+</style>
+</head>
+<body>
+
+<div id="lobby">
+  <div class="card">
+    <h1>Taranom &amp; Arya’s Cinema</h1>
+    <p>Watch together, perfectly in sync.</p>
+    <button class="btn press" id="create">Create a room</button>
+    <div class="divider">or join one</div>
+    <div class="joinrow"><input id="code" placeholder="CODE" maxlength="6" aria-label="Room code"><button class="btn ghost press" id="join">Join</button></div>
+    <p id="lobbyMsg"></p>
+  </div>
+</div>
+
+<div id="app">
+  <section id="stage">
+    <header>
+      <div class="brand">Taranom &amp; Arya’s Cinema</div>
+      <form class="urlbar" id="urlform"><input id="url" placeholder="Paste a video link" aria-label="Video link"><button class="btn press">Load</button></form>
+      <div class="chip" id="pill"><span class="dot"></span><span id="status">Waiting for partner</span></div>
+      <button class="chip press" id="copy">Copy invite</button>
+    </header>
+    <div id="vwrap">
+      <video id="v" playsinline crossorigin="anonymous"></video>
+      <div id="empty"><div><b>Nothing playing</b>Paste a link above and it loads for both of you.</div></div>
+      <div id="subs" aria-live="off"></div>
+      <div id="floats"></div>
+      <div id="controls">
+        <button class="ic main press" id="pp" aria-label="Play or pause"><svg id="ppi" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
+        <button class="ic press" id="back" aria-label="Back 10 seconds">−10</button>
+        <button class="ic press" id="fwd" aria-label="Forward 10 seconds">+10</button>
+        <span class="time" id="tcur">0:00</span>
+        <div id="track"><div id="rail"><div id="fill"></div><div id="knob"></div></div></div>
+        <span class="time" id="tdur">0:00</span>
+        <button class="ic press" id="sub" aria-label="Add subtitles"><svg viewBox="0 0 24 24"><path d="M4 5h16a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V7a2 2 0 012-2zm2 8v2h4v-2H6zm0-3v2h2v-2H6zm6 3v2h6v-2h-6zm3-3v2h3v-2h-3zm-3 0v2h2v-2h-2z"/></svg></button>
+        <button class="ic press" id="fs" aria-label="Fullscreen"><svg viewBox="0 0 24 24"><path d="M5 5h5v2H7v3H5V5zm9 0h5v5h-2V7h-3V5zM5 14h2v3h3v2H5v-5zm12 0h2v5h-5v-2h3v-3z"/></svg></button>
+        <input type="file" id="subFile" accept=".srt,.vtt" hidden>
+      </div>
+    </div>
+    <div id="dock"><span id="emojis" style="display:contents"></span><span class="hint">Hold to send more</span></div>
+  </section>
+  <aside id="side">
+    <h2>Chat</h2>
+    <div id="log"></div>
+    <form id="chatform"><input id="msg" placeholder="Message" autocomplete="off"><button class="btn press" aria-label="Send">↑</button></form>
+  </aside>
+</div>
+
+<script>
+const $=id=>document.getElementById(id), v=$('v'), vw=$('vwrap');
+const REACTIONS=['cry','laugh','heart'];
+let peer,conn,isHost=false,room,quiet=0,currentSub=null;
+
+/* connection */
+const mk=()=>Array.from({length:5},()=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.random()*32|0]).join('');
+function enter(){ $('lobby').classList.add('gone'); $('app').classList.add('on'); }
+/* ---- connection: relay over public MQTT-over-WebSocket brokers (no WebRTC, no NAT problems, no signup) ---- */
+const BROKERS=['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];
+const me=Math.random().toString(36).slice(2,10);
+let client=null,partner=null,helloT=null;
+const topic=()=>'taranom-cinema-v1/'+room;
+function pub(o){ if(client&&client.connected) client.publish(topic(),JSON.stringify(Object.assign({from:me},o))); }
+const send=o=>{ if(partner) pub(o); };
+function live(on){ $('pill').classList.toggle('live',on); $('status').textContent=on?'Connected':'Waiting for partner'; }
+
+function openBroker(){
+  return new Promise((resolve,reject)=>{
+    let i=0;
+    const tryNext=()=>{
+      if(i>=BROKERS.length) return reject(new Error('unreachable'));
+      const c=mqtt.connect(BROKERS[i++],{
+        clientId:'tc_'+me+'_'+Math.random().toString(36).slice(2,6),
+        clean:true,keepalive:15,connectTimeout:6000,reconnectPeriod:0,
+        will:{topic:topic(),payload:JSON.stringify({from:me,t:'bye'}),qos:0,retain:false}
+      });
+      let done=false;
+      const timer=setTimeout(()=>fail(),8000);
+      function fail(){ if(done) return; done=true; clearTimeout(timer); try{c.end(true)}catch(e){} tryNext(); }
+      c.on('error',fail); c.on('close',fail);
+      c.once('connect',()=>{
+        if(done) return;
+        c.subscribe(topic(),{qos:0},err=>{
+          if(done) return;
+          if(err) return fail();
+          done=true; clearTimeout(timer); resolve(c);
+        });
+      });
+    };
+    tryNext();
+  });
+}
+function attach(c){
+  c.options.reconnectPeriod=3000;
+  c.on('message',(t,p)=>{ let d; try{d=JSON.parse(p.toString())}catch(e){return} handle(d); });
+  c.on('connect',()=>{ c.subscribe(topic(),{qos:0},()=>pub({t:'hello'})); });   // fires on reconnects only
+  c.on('close',()=>{ if(partner){ partner=null; live(false); sys('Connection lost. Reconnecting…'); } });
+}
+function pair(id){ const fresh=partner!==id; partner=id; clearInterval(helloT); live(true); enter(); if(fresh) sys('Partner connected'); }
+function handle(d){
+  if(!d||d.from===me) return;
+  switch(d.t){
+    case 'hello': { const fresh=partner!==d.from; pair(d.from); pub({t:'here'});
+      if(fresh&&isHost&&v.src) send({t:'state',url:v.src,time:v.currentTime,paused:v.paused,sub:currentSub}); break; }
+    case 'here': pair(d.from); break;
+    case 'bye': if(d.from===partner){ partner=null; live(false); sys('Partner disconnected'); } break;
+    default: if(d.from===partner) onData(d);
+  }
+}
+function reset(){ clearInterval(helloT); if(client){ try{client.end(true)}catch(e){} } client=null; partner=null; }
+async function host(){
+  reset(); room=mk(); isHost=true;
+  try{ client=await openBroker(); }catch(e){ $('lobbyMsg').textContent='Can’t reach the relay server. Try again or switch network.'; return; }
+  attach(client); location.hash=room; enter();
+  sys('Room '+room+'. Copy the invite and send it to your partner.');
+}
+async function join(r){
+  room=(r||'').toUpperCase().trim(); if(!room) return;
+  reset(); isHost=false; $('lobbyMsg').textContent='Connecting…';
+  try{ client=await openBroker(); }catch(e){ $('lobbyMsg').textContent='Can’t reach the relay server. Try again or switch network.'; return; }
+  attach(client); pub({t:'hello'}); let tries=0;
+  helloT=setInterval(()=>{
+    if(partner){ clearInterval(helloT); return; }
+    if(++tries>=6){ clearInterval(helloT); $('lobbyMsg').textContent='No one is in that room. Check the code.'; reset(); return; }
+    pub({t:'hello'});
+  },2000);
+}
+window.addEventListener('pagehide',()=>{ try{ pub({t:'bye'}); client&&client.end(true); }catch(e){} });
+
+/* sync */
+function remote(fn){ quiet++; try{fn()}catch(e){} setTimeout(()=>quiet--,600); }
+function setTime(t){ if(Math.abs(v.currentTime-t)>.6) v.currentTime=t; }
+function loadVideo(u,then){ v.src=u; v.load(); $('url').value=u; $('empty').style.display='none'; v.onloadedmetadata=()=>{v.onloadedmetadata=null;then&&then();}; }
+v.addEventListener('play',()=>{ if(!quiet) send({t:'play',time:v.currentTime}); icon(); });
+v.addEventListener('pause',()=>{ if(!quiet) send({t:'pause',time:v.currentTime}); icon(); });
+v.addEventListener('seeked',()=>{ if(!quiet) send({t:'seek',time:v.currentTime}); });
+v.addEventListener('error',()=>sys('This link won’t play (unsupported format, or it needs https).'));
+$('urlform').onsubmit=e=>{ e.preventDefault(); const u=$('url').value.trim(); if(!u) return; loadVideo(u); send({t:'load',url:u}); };
+function onData(d){ switch(d.t){
+  case 'load': remote(()=>loadVideo(d.url)); sys('New video loaded'); break;
+  case 'play': remote(()=>{ setTime(d.time); v.play().catch(()=>sys('Press play to start (autoplay was blocked).')); }); break;
+  case 'pause': remote(()=>{ v.pause(); setTime(d.time); }); break;
+  case 'seek': remote(()=>setTime(d.time)); break;
+  case 'state': remote(()=>loadVideo(d.url,()=>remote(()=>{ setTime(d.time); if(!d.paused) v.play().catch(()=>{}); }))); if(d.sub) setSub(d.sub.text,d.sub.name); break;
+  case 'sub': setSub(d.text,d.name); sys('Subtitles added: '+d.name); break;
+  case 'react': if(REACTIONS.includes(d.e)) float(d.e); break;
+  case 'chat': chat(d.text,false); break; } }
+
+/* player controls */
+const fmt=s=>{s=Math.max(0,s|0);const h=s/3600|0,m=(s%3600)/60|0,x=s%60;return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(x).padStart(2,'0')};
+const PLAY='<path d="M8 5v14l11-7z"/>',PAUSE='<path d="M7 5h4v14H7zm6 0h4v14h-4z"/>';
+function icon(){ $('ppi').innerHTML=v.paused?PLAY:PAUSE; }
+$('pp').onclick=()=>v.paused?v.play().catch(()=>{}):v.pause();
+v.onclick=()=>$('pp').click();
+v.ondblclick=()=>$('fs').click();
+$('back').onclick=()=>{v.currentTime=Math.max(0,v.currentTime-10)};
+$('fwd').onclick=()=>{v.currentTime+=10};
+$('sub').onclick=()=>$('subFile').click();
+$('fs').onclick=()=>document.fullscreenElement?document.exitFullscreen():vw.requestFullscreen&&vw.requestFullscreen();
+let dragging=false;
+function paint(p){ p=Math.min(1,Math.max(0,p)); $('fill').style.width=p*100+'%'; $('knob').style.left=p*100+'%'; }
+function frac(e){ const r=$('rail').getBoundingClientRect(); return (e.clientX-r.left)/r.width; }
+v.addEventListener('timeupdate',()=>{ if(dragging||!v.duration) return; paint(v.currentTime/v.duration); $('tcur').textContent=fmt(v.currentTime); });
+v.addEventListener('loadedmetadata',()=>{ $('tdur').textContent=fmt(v.duration); });
+$('track').addEventListener('pointerdown',e=>{ if(!v.duration) return; dragging=true; $('track').classList.add('drag'); $('track').setPointerCapture(e.pointerId); move(e); });
+$('track').addEventListener('pointermove',e=>{ if(dragging) move(e); });
+function move(e){ const p=Math.min(1,Math.max(0,frac(e))); paint(p); $('tcur').textContent=fmt(p*v.duration); }
+$('track').addEventListener('pointerup',e=>{ if(!dragging) return; dragging=false; $('track').classList.remove('drag'); v.currentTime=Math.min(1,Math.max(0,frac(e)))*v.duration; });
+let idleT; function wake(){ vw.classList.remove('idle'); clearTimeout(idleT); idleT=setTimeout(()=>{ if(!v.paused&&!dragging) vw.classList.add('idle'); },2600); }
+['pointermove','pointerdown','keydown'].forEach(n=>vw.addEventListener(n,wake)); v.addEventListener('pause',wake);
+document.addEventListener('keydown',e=>{ if(/INPUT/.test(document.activeElement.tagName)) return;
+  if(e.code==='Space'){e.preventDefault();$('pp').click();} if(e.code==='ArrowRight')$('fwd').click(); if(e.code==='ArrowLeft')$('back').click(); });
+
+/* subtitles: parsed by the browser, drawn by us (Inter for English, Vazirmatn for Persian) */
+function decode(b){ let s=new TextDecoder('utf-8').decode(b); if(s.includes('\uFFFD')) s=new TextDecoder('windows-1256').decode(b); return s.replace(/^\uFEFF/,'').replace(/\r/g,''); }
+const toVtt=s=>/^WEBVTT/.test(s)?s:'WEBVTT\n\n'+s.replace(/(\d+:\d+:\d+),(\d+)/g,'$1.$2');
+function drawSub(text){ const box=$('subs'); box.textContent='';
+  text.split('\n').filter(l=>l.trim()).forEach(l=>{ const d=document.createElement('div'),s=document.createElement('span'); s.textContent=l; s.dir='auto'; d.appendChild(s); box.appendChild(d); }); }
+function setSub(text,name){ currentSub={text,name}; v.querySelectorAll('track').forEach(t=>t.remove()); drawSub('');
+  const tr=document.createElement('track'); tr.kind='subtitles'; tr.label=name; tr.default=true;
+  tr.src=URL.createObjectURL(new Blob([text],{type:'text/vtt'})); v.appendChild(tr); tr.track.mode='hidden';
+  tr.track.addEventListener('cuechange',()=>drawSub([...(tr.track.activeCues||[])].map(c=>c.text.replace(/<[^>]+>/g,'')).join('\n'))); }
+$('subFile').onchange=async e=>{ const f=e.target.files[0]; if(!f) return; const text=toVtt(decode(await f.arrayBuffer()));
+  setSub(text,f.name); send({t:'sub',text,name:f.name}); sys('Subtitles added: '+f.name); e.target.value=''; };
+
+/* reactions: three custom PNGs; press once or hold to repeat */
+REACTIONS.forEach(name=>{ const b=document.createElement('button');
+  b.setAttribute('aria-label','Send '+name+' reaction');
+  const img=document.createElement('img'); img.src=name+'.png'; img.alt='';
+  b.appendChild(img); let iv;
+  const fire=()=>{ float(name); send({t:'react',e:name}); };
+  b.addEventListener('pointerdown',e=>{ e.preventDefault(); fire(); iv=setInterval(fire,220); });
+  const stop=()=>{ clearInterval(iv); };
+  ['pointerup','pointerleave','pointercancel','lostpointercapture'].forEach(n=>b.addEventListener(n,stop));
+  $('emojis').appendChild(b);
+});
+function float(name){
+  if(!REACTIONS.includes(name)) return;
+  const el=document.createElement('img'); el.className='float'; el.src=name+'.png'; el.alt='';
+  el.style.left=(6+Math.random()*84)+'%';
+  el.style.setProperty('--dx',(Math.random()*100-50)+'px');
+  el.style.setProperty('--dur',(3.2+Math.random()*1.1)+'s');
+  $('floats').appendChild(el);
+  el.addEventListener('animationend',()=>el.remove(),{once:true});
+}
+
+/* chat */
+function bubble(cls,t){ const d=document.createElement('div'); d.className=cls; d.textContent=t; d.dir='auto'; $('log').appendChild(d); d.scrollIntoView({behavior:'smooth'}); }
+const chat=(t,me)=>bubble('m'+(me?' me':''),t), sys=t=>bubble('sys',t);
+$('chatform').onsubmit=e=>{ e.preventDefault(); const t=$('msg').value.trim(); if(!t) return; chat(t,true); send({t:'chat',text:t}); $('msg').value=''; };
+
+/* lobby + invite */
+$('create').onclick=host;
+$('join').onclick=()=>join($('code').value);
+$('code').onkeydown=e=>{ if(e.key==='Enter') join($('code').value); };
+$('copy').onclick=async()=>{ try{ await navigator.clipboard.writeText(location.href); $('copy').textContent='Copied'; setTimeout(()=>$('copy').textContent='Copy invite',1800);}catch(e){} };
+if(location.hash.length>1) join(location.hash.slice(1));
+icon();
+</script>
+</body>
+</html>
