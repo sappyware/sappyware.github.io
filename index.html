@@ -154,13 +154,13 @@ video{width:100%;height:100%;object-fit:contain;display:block}
   <section id="stage">
     <header>
       <div class="brand">Taranom &amp; Arya’s Cinema</div>
-      <form class="urlbar" id="urlform"><input id="url" placeholder="Paste a video link" aria-label="Video link"><button class="btn press">Load</button></form>
+      <form class="urlbar" id="urlform"><input id="url" placeholder="Video link, magnet or .torrent" aria-label="Video link"><button class="btn press">Load</button></form>
       <div class="chip" id="pill"><span class="dot"></span><span id="status">Waiting for partner</span></div>
       <button class="chip press" id="copy">Copy invite</button>
     </header>
     <div id="vwrap">
-      <video id="v" playsinline crossorigin="anonymous"></video>
-      <div id="empty"><div><b>Nothing playing</b>Paste a link above and it loads for both of you.</div></div>
+      <video id="v" playsinline></video>
+      <div id="empty"><div><b id="et">Nothing playing</b><span id="es">Paste a link above and it loads for both of you.</span></div></div>
       <div id="subs" aria-live="off"></div>
       <div id="floats"></div>
       <div id="controls">
@@ -187,92 +187,113 @@ video{width:100%;height:100%;object-fit:contain;display:block}
 <script>
 const $=id=>document.getElementById(id), v=$('v'), vw=$('vwrap');
 const REACTIONS=['cry','laugh','heart'];
-let peer,conn,isHost=false,room,quiet=0,currentSub=null;
+let isHost=false,room,quiet=0,currentSub=null,cur='',wt=null,tor=null,progT=null;
 
 /* connection */
 const mk=()=>Array.from({length:5},()=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.random()*32|0]).join('');
 function enter(){ $('lobby').classList.add('gone'); $('app').classList.add('on'); }
-/* ---- connection: relay over public MQTT-over-WebSocket brokers (no WebRTC, no NAT problems, no signup) ---- */
-const BROKERS=['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];
-const me=Math.random().toString(36).slice(2,10);
-let client=null,partner=null,helloT=null;
+/* ---- connection: relay over public MQTT-over-WebSocket brokers (no WebRTC, no NAT problems, no signup) ----
+   We use ALL brokers at once. If each person used "the first that works", a VPN blocking one broker would put
+   the two of you on different brokers and you'd never meet. Port 443 goes first: VPNs/firewalls rarely block it. */
+const BROKERS=['wss://mqtt.eclipseprojects.io:443/mqtt','wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];
+const rid=()=>Math.random().toString(36).slice(2,10), me=rid();
+let clients=[],partner=null,helloT=null,beatT=null,lastSeen=0;
+const seen=new Set();   // every message arrives once per broker; drop repeats
+const dup=id=>{ if(seen.has(id)) return true; seen.add(id); if(seen.size>400) seen.delete(seen.values().next().value); return false; };
 const topic=()=>'taranom-cinema-v1/'+room;
-function pub(o){ if(client&&client.connected) client.publish(topic(),JSON.stringify(Object.assign({from:me},o))); }
+function pub(o){ const s=JSON.stringify(Object.assign({from:me,id:rid()},o)); clients.forEach(c=>c.connected&&c.publish(topic(),s)); }
 const send=o=>{ if(partner) pub(o); };
 function live(on){ $('pill').classList.toggle('live',on); $('status').textContent=on?'Connected':'Waiting for partner'; }
 
-function openBroker(){
+function openBrokers(){
   return new Promise((resolve,reject)=>{
-    let i=0;
-    const tryNext=()=>{
-      if(i>=BROKERS.length) return reject(new Error('unreachable'));
-      const c=mqtt.connect(BROKERS[i++],{
-        clientId:'tc_'+me+'_'+Math.random().toString(36).slice(2,6),
-        clean:true,keepalive:15,connectTimeout:6000,reconnectPeriod:0,
-        will:{topic:topic(),payload:JSON.stringify({from:me,t:'bye'}),qos:0,retain:false}
-      });
-      let done=false;
-      const timer=setTimeout(()=>fail(),8000);
-      function fail(){ if(done) return; done=true; clearTimeout(timer); try{c.end(true)}catch(e){} tryNext(); }
-      c.on('error',fail); c.on('close',fail);
-      c.once('connect',()=>{
-        if(done) return;
-        c.subscribe(topic(),{qos:0},err=>{
-          if(done) return;
-          if(err) return fail();
-          done=true; clearTimeout(timer); resolve(c);
-        });
-      });
-    };
-    tryNext();
+    let first=true;
+    const t=setTimeout(()=>first&&reject(new Error('unreachable')),9000);
+    BROKERS.forEach(u=>{
+      const c=mqtt.connect(u,{clientId:'tc_'+me+'_'+rid().slice(0,4),clean:true,keepalive:30,connectTimeout:6000,reconnectPeriod:3000});
+      clients.push(c);
+      c.on('error',()=>{});
+      c.on('message',(_,p)=>{ let d; try{d=JSON.parse(p.toString())}catch(e){return} handle(d); });
+      c.on('connect',()=>c.subscribe(topic(),{qos:0},err=>{   // runs again on every reconnect
+        if(err) return; pub({t:'hello'});
+        if(first){ first=false; clearTimeout(t); resolve(); }
+      }));
+    });
   });
 }
-function attach(c){
-  c.options.reconnectPeriod=3000;
-  c.on('message',(t,p)=>{ let d; try{d=JSON.parse(p.toString())}catch(e){return} handle(d); });
-  c.on('connect',()=>{ c.subscribe(topic(),{qos:0},()=>pub({t:'hello'})); });   // fires on reconnects only
-  c.on('close',()=>{ if(partner){ partner=null; live(false); sys('Connection lost. Reconnecting…'); } });
-}
-function pair(id){ const fresh=partner!==id; partner=id; clearInterval(helloT); live(true); enter(); if(fresh) sys('Partner connected'); }
+function pair(id){ const fresh=partner!==id; partner=id; lastSeen=Date.now(); clearInterval(helloT); live(true); enter(); if(fresh) sys('Partner connected'); }
 function handle(d){
-  if(!d||d.from===me) return;
+  if(!d||d.from===me||(d.id&&dup(d.id))) return;
+  if(d.from===partner) lastSeen=Date.now();
   switch(d.t){
     case 'hello': { const fresh=partner!==d.from; pair(d.from); pub({t:'here'});
-      if(fresh&&isHost&&v.src) send({t:'state',url:v.src,time:v.currentTime,paused:v.paused,sub:currentSub}); break; }
+      if(fresh&&isHost&&cur) send({t:'state',url:cur,time:v.currentTime,paused:v.paused,sub:currentSub}); break; }
     case 'here': pair(d.from); break;
+    case 'ping': if(!partner) pair(d.from); break;
     case 'bye': if(d.from===partner){ partner=null; live(false); sys('Partner disconnected'); } break;
     default: if(d.from===partner) onData(d);
   }
 }
-function reset(){ clearInterval(helloT); if(client){ try{client.end(true)}catch(e){} } client=null; partner=null; }
+// heartbeat replaces the old MQTT "will": with several brokers one dropping must not look like the partner leaving
+function beat(){ pub({t:'ping'}); if(partner&&Date.now()-lastSeen>20000){ partner=null; live(false); sys('Partner disconnected'); } }
+function reset(){ clearInterval(helloT); clearInterval(beatT); clients.forEach(c=>{ try{c.end(true)}catch(e){} }); clients=[]; partner=null; }
+const NORELAY='Can’t reach the relay servers. Try again, switch network, or change VPN server.';
 async function host(){
   reset(); room=mk(); isHost=true;
-  try{ client=await openBroker(); }catch(e){ $('lobbyMsg').textContent='Can’t reach the relay server. Try again or switch network.'; return; }
-  attach(client); location.hash=room; enter();
+  try{ await openBrokers(); }catch(e){ reset(); $('lobbyMsg').textContent=NORELAY; return; }
+  beatT=setInterval(beat,5000); location.hash=room; enter();
   sys('Room '+room+'. Copy the invite and send it to your partner.');
 }
 async function join(r){
   room=(r||'').toUpperCase().trim(); if(!room) return;
   reset(); isHost=false; $('lobbyMsg').textContent='Connecting…';
-  try{ client=await openBroker(); }catch(e){ $('lobbyMsg').textContent='Can’t reach the relay server. Try again or switch network.'; return; }
-  attach(client); pub({t:'hello'}); let tries=0;
+  try{ await openBrokers(); }catch(e){ reset(); $('lobbyMsg').textContent=NORELAY; return; }
+  beatT=setInterval(beat,5000); location.hash=room; pub({t:'hello'}); let tries=0;
   helloT=setInterval(()=>{
     if(partner){ clearInterval(helloT); return; }
-    if(++tries>=6){ clearInterval(helloT); $('lobbyMsg').textContent='No one is in that room. Check the code.'; reset(); return; }
+    if(++tries>=10){ clearInterval(helloT); $('lobbyMsg').textContent='No one is in that room. Check the code.'; reset(); return; }
     pub({t:'hello'});
   },2000);
 }
-window.addEventListener('pagehide',()=>{ try{ pub({t:'bye'}); client&&client.end(true); }catch(e){} });
+window.addEventListener('pagehide',()=>{ try{ pub({t:'bye'}); clients.forEach(c=>c.end()); }catch(e){} });
 
 /* sync */
 function remote(fn){ quiet++; try{fn()}catch(e){} setTimeout(()=>quiet--,600); }
 function setTime(t){ if(Math.abs(v.currentTime-t)>.6) v.currentTime=t; }
-function loadVideo(u,then){ v.src=u; v.load(); $('url').value=u; $('empty').style.display='none'; v.onloadedmetadata=()=>{v.onloadedmetadata=null;then&&then();}; }
+/* video sources: direct link, magnet, or .torrent URL. `cur` is what we share with the partner (v.src is a blob for torrents) */
+const TRACKERS=['wss://tracker.openwebtorrent.com','wss://tracker.webtorrent.dev','wss://tracker.btorrent.xyz'];
+const isTor=u=>/^magnet:|\.torrent([?#]|$)/i.test(u);
+function showEmpty(t,sub){ $('empty').style.display=''; $('et').textContent=t; $('es').textContent=sub||''; }
+function stopTorrent(){ clearInterval(progT); if(tor&&wt){ try{wt.remove(tor)}catch(e){} } tor=null; }
+function loadWT(){ return window.WebTorrent?Promise.resolve():new Promise((ok,no)=>{ const e=document.createElement('script');
+  e.src='https://cdn.jsdelivr.net/npm/webtorrent@1.9.7/webtorrent.min.js'; e.onload=ok; e.onerror=no; document.head.appendChild(e); }); }
+async function loadTorrent(u){
+  showEmpty('Finding peers…','Torrents only stream from peers that support browsers (WebRTC).');
+  try{ await loadWT(); }catch(e){ return showEmpty('Torrent engine didn’t load','Check your connection or VPN and try again.'); }
+  if(cur!==u) return;
+  if(!wt){ wt=new WebTorrent(); wt.on('error',e=>showEmpty('Torrent error',e.message)); }
+  tor=wt.add(u,{announce:TRACKERS},t=>{
+    if(cur!==u) return;
+    const f=t.files.filter(f=>/\.(mp4|m4v|webm|mkv|mov)$/i.test(f.name)).sort((a,b)=>b.length-a.length)[0];
+    if(!f) return showEmpty('No video file in this torrent','');
+    f.renderTo(v,{autoplay:false,controls:false},err=>{ if(err) sys('Can’t stream '+f.name+': '+err.message); });
+  });
+  tor.on('error',e=>showEmpty('Torrent error',e.message));
+  progT=setInterval(()=>{ if(!tor||v.readyState>0) return clearInterval(progT);
+    $('es').textContent=Math.round(tor.progress*100)+'% · '+tor.numPeers+' peers'; },1000);
+}
+function loadVideo(u,then){
+  if(!/^(magnet:|https?:)/i.test(u)) return;   // also guards links arriving from the partner
+  stopTorrent(); cur=u; $('url').value=u;
+  v.onloadedmetadata=()=>{ v.onloadedmetadata=null; then&&then(); };
+  if(isTor(u)) return loadTorrent(u);
+  $('empty').style.display='none'; v.src=u; v.load();
+}
 v.addEventListener('play',()=>{ if(!quiet) send({t:'play',time:v.currentTime}); icon(); });
 v.addEventListener('pause',()=>{ if(!quiet) send({t:'pause',time:v.currentTime}); icon(); });
 v.addEventListener('seeked',()=>{ if(!quiet) send({t:'seek',time:v.currentTime}); });
-v.addEventListener('error',()=>sys('This link won’t play (unsupported format, or it needs https).'));
-$('urlform').onsubmit=e=>{ e.preventDefault(); const u=$('url').value.trim(); if(!u) return; loadVideo(u); send({t:'load',url:u}); };
+v.addEventListener('error',()=>sys('This link won’t play (unsupported format, blocked by the host site, or http on an https page).'));
+$('urlform').onsubmit=e=>{ e.preventDefault(); let u=$('url').value.trim(); if(!u) return; if(!/^(magnet:|https?:)/i.test(u)) u='https://'+u; loadVideo(u); send({t:'load',url:u}); };
 function onData(d){ switch(d.t){
   case 'load': remote(()=>loadVideo(d.url)); sys('New video loaded'); break;
   case 'play': remote(()=>{ setTime(d.time); v.play().catch(()=>sys('Press play to start (autoplay was blocked).')); }); break;
@@ -298,7 +319,7 @@ let dragging=false;
 function paint(p){ p=Math.min(1,Math.max(0,p)); $('fill').style.width=p*100+'%'; $('knob').style.left=p*100+'%'; }
 function frac(e){ const r=$('rail').getBoundingClientRect(); return (e.clientX-r.left)/r.width; }
 v.addEventListener('timeupdate',()=>{ if(dragging||!v.duration) return; paint(v.currentTime/v.duration); $('tcur').textContent=fmt(v.currentTime); });
-v.addEventListener('loadedmetadata',()=>{ $('tdur').textContent=fmt(v.duration); });
+v.addEventListener('loadedmetadata',()=>{ $('tdur').textContent=fmt(v.duration); $('empty').style.display='none'; });
 $('track').addEventListener('pointerdown',e=>{ if(!v.duration) return; dragging=true; $('track').classList.add('drag'); $('track').setPointerCapture(e.pointerId); move(e); });
 $('track').addEventListener('pointermove',e=>{ if(dragging) move(e); });
 function move(e){ const p=Math.min(1,Math.max(0,frac(e))); paint(p); $('tcur').textContent=fmt(p*v.duration); }
